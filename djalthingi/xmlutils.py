@@ -155,6 +155,10 @@ def get_response(web_url):
 
     retry_count = 5
 
+    # Increments with every failed request.
+    wait_time = 2
+
+    response = None
     success = False
     while not success and retry_count > -1:
         try:
@@ -162,7 +166,6 @@ def get_response(web_url):
                 web_url,
                 timeout=althingi_settings.REMOTE_CONTENT_TIMEOUT,
             )
-            success = True
 
             if response.status_code != 200:
                 raise AlthingiException(
@@ -172,13 +175,19 @@ def get_response(web_url):
                     )
                 )
 
+            success = True
             scraper.close()
         except (AlthingiException, IOError):
-            print("Retrieving remote content failed, retries left: %s..." % retry_count)
+            wait_time = wait_time * wait_time
+
+            print("Retrieving remote content failed, retries left (waiting %d seconds): %s..." % (
+                retry_count,
+                wait_time
+            ))
             retry_count = retry_count - 1
 
             # Waiting a bit before trying again.
-            sleep(2)
+            sleep(wait_time)
 
     if success:
         return response
