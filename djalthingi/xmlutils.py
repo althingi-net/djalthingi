@@ -151,7 +151,10 @@ def clear_xml_cache():
 
 
 def get_response(web_url):
-    scraper = create_scraper()
+    # cloudscraper's 403 auto-refresh deadlocks (re-entrant request() waits
+    # forever on its own concurrent-request limit), so disable it. Failures are
+    # handled by the retry loop below.
+    scraper = create_scraper(auto_refresh_on_403=False)
 
     retry_count = 5
 
@@ -160,8 +163,9 @@ def get_response(web_url):
 
     response = None
     success = False
-    while not success and retry_count > -1:
+    while not success and retry_count > 0:
         try:
+            print("Fetching '%s'..." % web_url, end="", flush=True)
             response = scraper.get(
                 web_url,
                 timeout=althingi_settings.REMOTE_CONTENT_TIMEOUT,
@@ -177,17 +181,25 @@ def get_response(web_url):
 
             success = True
             scraper.close()
-        except (AlthingiException, IOError):
-            wait_time = wait_time * wait_time
 
-            print("Retrieving remote content failed, retries left (waiting %d seconds): %s..." % (
-                retry_count,
-                wait_time
-            ))
+            print(" done")
+
+        except (AlthingiException, IOError):
+            print(" failed")
+
+            wait_time = wait_time * 2
+
             retry_count = retry_count - 1
 
             # Waiting a bit before trying again.
-            sleep(wait_time)
+            print("Waiting %d seconds (%d retries remaining)..." % (
+                wait_time,
+                retry_count,
+            ), end="", flush=True)
+            for second in range(0, wait_time):
+                sleep(1)
+                print(".", end="", flush=True)
+            print(" done")
 
     if success:
         return response
