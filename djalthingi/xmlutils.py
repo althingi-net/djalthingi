@@ -49,44 +49,37 @@ def xml_cache_filename(xml_url_name, *args, **kwargs):
     if "days" in kwargs and kwargs["days"] is not None:
         filename += ".days_%d" % kwargs["days"]
 
-    filename = os.path.join(althingi_settings.XML_CACHE_DIR, "%s.xml" % filename)
-
-    return filename
+    return os.path.join(althingi_settings.XML_CACHE_DIR, "%s.xml" % filename)
 
 
 # Retrieve XML and cache it
 def get_xml(xml_url_name, *args, **kwargs):
+    cache_filename = xml_cache_filename(xml_url_name, *args, **kwargs)
 
     def get_xml_content():
         """
         Internal function to abstract the cache away.
         """
-        cache_filename = xml_cache_filename(xml_url_name, *args, **kwargs)
-
         if not os.path.isdir(althingi_settings.XML_CACHE_DIR):
             os.makedirs(althingi_settings.XML_CACHE_DIR)
 
         if althingi_settings.XML_USE_CACHE and os.path.isfile(cache_filename):
             with open(cache_filename, "r") as f:
-                xml_content = f.read()
-                f.close()
+                return f.read()
 
-        else:
-            url = xml_urls[xml_url_name] % args
+        url = xml_urls[xml_url_name] % args
 
-            if "days" in kwargs and kwargs["days"] is not None:
-                url += "&" if "?" in url else "?"
-                url += "dagar=%d" % kwargs["days"]
+        if "days" in kwargs and kwargs["days"] is not None:
+            url += "&" if "?" in url else "?"
+            url += "dagar=%d" % kwargs["days"]
 
-            response = get_response(url)
-            xml_content = response.text
+        xml_content = get_response(url).text
 
-            # Write the XML contents to cache file.
-            with open(cache_filename, "w") as f:
-                f.write(xml_content)
-                f.close()
+        # Write the XML contents to cache file.
+        with open(cache_filename, "w") as f:
+            f.write(xml_content)
 
-            return xml_content
+        return xml_content
 
     # We sporadically get some kind of error document that makes no sense in
     # an XML context, instead of the XML content we expect. So we'll try a
@@ -151,6 +144,7 @@ def clear_xml_cache():
 
 
 def get_response(web_url):
+
     # cloudscraper's 403 auto-refresh deadlocks (re-entrant request() waits
     # forever on its own concurrent-request limit), so disable it. Failures are
     # handled by the retry loop below.
