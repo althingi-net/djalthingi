@@ -64,6 +64,7 @@ def get_xml(xml_url_name, *args, **kwargs):
             os.makedirs(althingi_settings.XML_CACHE_DIR)
 
         if althingi_settings.XML_USE_CACHE and os.path.isfile(cache_filename):
+            print("Using cache '%s'" % cache_filename)
             with open(cache_filename, "r") as f:
                 return f.read()
 
