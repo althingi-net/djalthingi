@@ -145,6 +145,11 @@ def clear_xml_cache():
 
 def get_response(web_url):
 
+    # Arbitrarily sleep for one second to keep the guards at bay?
+    print("Courteously sleeping for 1 second...", end="", flush=True)
+    sleep(1)
+    print(" done")
+
     # cloudscraper's 403 auto-refresh deadlocks (re-entrant request() waits
     # forever on its own concurrent-request limit), so disable it. Failures are
     # handled by the retry loop below.
