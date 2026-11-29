@@ -16,6 +16,7 @@ dependencies = [
     "lxml",
     "pytz",
     "requests",
+    "tabulate",
     "unidecode",
 ]
 
