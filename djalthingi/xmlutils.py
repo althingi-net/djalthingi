@@ -8,36 +8,58 @@ from lxml import etree
 from djalthingi import althingi_settings
 from djalthingi.exceptions import AlthingiException
 from time import sleep
+from time import time
 
 xml_urls = {
     "CATEGORIES_LIST_URL": "http://www.althingi.is/altext/xml/efnisflokkar/",
+    "COMMITTEE_AGENDA_LIST_URL": "http://www.althingi.is/altext/xml/nefndarfundir/?lthing=%d",
+    "COMMITTEE_AGENDA_URL": "http://www.althingi.is/altext/xml/nefndarfundir/nefndarfundur/?dagskrarnumer=%d",
+    "COMMITTEE_FULL_LIST_URL": "http://www.althingi.is/altext/xml/nefndir/",
+    "COMMITTEE_LIST_URL": "http://www.althingi.is/altext/xml/nefndir/?lthing=%d",
+    "COMMITTEE_SEATS_URL": "http://www.althingi.is/altext/xml/thingmenn/thingmadur/nefndaseta/?nr=%d",
+    "CONSTITUENCIES_URL": "http://www.althingi.is/altext/xml/kjordaemi/?lthing=%d",
     "DOCUMENT_URL": "http://www.althingi.is/altext/xml/thingskjol/thingskjal/?lthing=%d&skjalnr=%d",
-    "PARLIAMENT_URL": "http://www.althingi.is/altext/xml/loggjafarthing/?lthing=%d",
     "ISSUE_LIST_URL": "http://www.althingi.is/altext/xml/thingmalalisti/?lthing=%d",
     "ISSUE_URL": "http://www.althingi.is/altext/xml/thingmalalisti/thingmal/?lthing=%d&malnr=%d",
     "ISSUE_SUMMARY_URL": "http://www.althingi.is/altext/xml/samantektir/samantekt/?lthing=%d&malnr=%d",
     "MINISTER_LIST_URL": "http://www.althingi.is/altext/xml/radherraembaetti/?lthing=%d",
     "MINISTER_SEATS_URL": "http://www.althingi.is/altext/xml/radherrar/radherraseta/?nr=%d",
+    "PARLIAMENT_URL": "http://www.althingi.is/altext/xml/loggjafarthing/?lthing=%d",
     "PARTIES_URL": "http://www.althingi.is/altext/xml/thingflokkar/?lthing=%d",
     "PERSON_URL": "http://www.althingi.is/altext/xml/thingmenn/thingmadur/?nr=%d",
-    "COMMITTEE_FULL_LIST_URL": "http://www.althingi.is/altext/xml/nefndir/",
-    "COMMITTEE_LIST_URL": "http://www.althingi.is/altext/xml/nefndir/?lthing=%d",
-    "COMMITTEE_AGENDA_LIST_URL": "http://www.althingi.is/altext/xml/nefndarfundir/?lthing=%d",
-    "COMMITTEE_AGENDA_URL": "http://www.althingi.is/altext/xml/nefndarfundir/nefndarfundur/?dagskrarnumer=%d",
-    "COMMITTEE_SEATS_URL": "http://www.althingi.is/altext/xml/thingmenn/thingmadur/nefndaseta/?nr=%d",
-    "CONSTITUENCIES_URL": "http://www.althingi.is/altext/xml/kjordaemi/?lthing=%d",
-    "SESSION_LIST_URL": "http://www.althingi.is/altext/xml/thingfundir/?lthing=%d",
-    "SESSION_AGENDA_URL": "http://www.althingi.is/altext/xml/dagskra/thingfundur/?lthing=%d&fundur=%d",
-    "SESSION_NEXT_AGENDA_URL": "http://www.althingi.is/altext/xml/dagskra/thingfundur/",
-    "SPEECHES_URL": "http://www.althingi.is/altext/xml/raedulisti/?lthing=%d",
     "PERSONS_MPS_URL": "http://www.althingi.is/altext/xml/thingmenn/?lthing=%d",
     "PERSONS_MINISTERS_URL": "http://www.althingi.is/altext/xml/radherrar/?lthing=%d",
     "PRESIDENT_LIST_URL": "http://www.althingi.is/altext/xml/forsetar/?lthing=%d",
+    "SESSION_AGENDA_URL": "http://www.althingi.is/altext/xml/dagskra/thingfundur/?lthing=%d&fundur=%d",
+    "SESSION_LIST_URL": "http://www.althingi.is/altext/xml/thingfundir/?lthing=%d",
+    "SESSION_NEXT_AGENDA_URL": "http://www.althingi.is/altext/xml/dagskra/thingfundur/",
+    "SPEECHES_URL": "http://www.althingi.is/altext/xml/raedulisti/?lthing=%d",
     "SEATS_URL": "http://www.althingi.is/altext/xml/thingmenn/thingmadur/thingseta/?nr=%d",
     "VOTE_CASTING_URL": "http://www.althingi.is/altext/xml/atkvaedagreidslur/atkvaedagreidsla/?numer=%d",
     "VOTE_CASTINGS_URL": "http://www.althingi.is/altext/xml/atkvaedagreidslur/?lthing=%d",
 }
 
+# Seconds for which a cached file is used instead of fetching remotely, even
+# when XML_USE_CACHE is not set. One entry per key in xml_urls.
+CACHE_LIFETIME_SMALL = 30
+CACHE_LIFETIME_DAY = 86400
+xml_cache_lifetimes = {
+    name: CACHE_LIFETIME_SMALL for name in xml_urls
+}
+xml_cache_lifetimes["CATEGORIES_LIST_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["COMMITTEE_FULL_LIST_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["COMMITTEE_LIST_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["COMMITTEE_SEATS_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["CONSTITUENCIES_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PARTIES_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["MINISTER_LIST_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["MINISTER_SEATS_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PARLIAMENT_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PERSON_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PERSONS_MINISTERS_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PERSONS_MPS_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PRESIDENT_LIST_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["SEATS_URL"] = CACHE_LIFETIME_DAY
 
 # Construct cached XML filename.
 def xml_cache_filename(xml_url_name, *args, **kwargs):
@@ -63,10 +85,15 @@ def get_xml(xml_url_name, *args, **kwargs):
         if not os.path.isdir(althingi_settings.XML_CACHE_DIR):
             os.makedirs(althingi_settings.XML_CACHE_DIR)
 
-        if althingi_settings.XML_USE_CACHE and os.path.isfile(cache_filename):
-            print("Using cache '%s'" % cache_filename)
-            with open(cache_filename, "r") as f:
-                return f.read()
+        if os.path.isfile(cache_filename):
+            cache_age = time() - os.path.getmtime(cache_filename)
+            if (
+                althingi_settings.XML_USE_CACHE
+                or cache_age < xml_cache_lifetimes[xml_url_name]
+            ):
+                print("Using cache '%s'" % cache_filename)
+                with open(cache_filename, "r") as f:
+                    return f.read()
 
         url = xml_urls[xml_url_name] % args
 
