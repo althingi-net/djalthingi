@@ -40,25 +40,29 @@ xml_urls = {
 
 # Seconds for which a cached file is used instead of fetching remotely, even
 # when XML_USE_CACHE is not set. One entry per key in xml_urls.
-CACHE_LIFETIME_SMALL = 30
-CACHE_LIFETIME_DAY = 86400
+CACHE_LIFETIME_SMALL = 60 * 30
+CACHE_LIFETIME_DAY = 60 * 60 * 24
+CACHE_LIFETIME_MONTH = CACHE_LIFETIME_DAY * 30
 xml_cache_lifetimes = {
     name: CACHE_LIFETIME_SMALL for name in xml_urls
 }
-xml_cache_lifetimes["CATEGORIES_LIST_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["CATEGORIES_LIST_URL"] = CACHE_LIFETIME_MONTH
+xml_cache_lifetimes["COMMITTEE_AGENDA_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["COMMITTEE_FULL_LIST_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["COMMITTEE_LIST_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["COMMITTEE_SEATS_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["CONSTITUENCIES_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["DOCUMENT_URL"] = CACHE_LIFETIME_MONTH
 xml_cache_lifetimes["PARTIES_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["MINISTER_LIST_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["MINISTER_SEATS_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["PARLIAMENT_URL"] = CACHE_LIFETIME_DAY
-xml_cache_lifetimes["PERSON_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["PERSON_URL"] = CACHE_LIFETIME_MONTH
 xml_cache_lifetimes["PERSONS_MINISTERS_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["PERSONS_MPS_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["PRESIDENT_LIST_URL"] = CACHE_LIFETIME_DAY
 xml_cache_lifetimes["SEATS_URL"] = CACHE_LIFETIME_DAY
+xml_cache_lifetimes["VOTE_CASTING_URL"] = CACHE_LIFETIME_MONTH
 
 # Construct cached XML filename.
 def xml_cache_filename(xml_url_name, *args, **kwargs):
