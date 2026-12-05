@@ -1,6 +1,10 @@
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
+from djalthingi.captured_errors import capture_errors
+from djalthingi.captured_errors import clear_captured_errors
+from djalthingi.captured_errors import format_captured_errors
+from djalthingi.captured_errors import get_captured_error_count
 from djalthingi.models import Parliament
 
 from djalthingi.updaters import update_categories
@@ -152,6 +156,21 @@ class Command(BaseCommand):
         parser.add_argument("arguments", nargs="+")
 
     def handle(self, *args, **options):
+        clear_captured_errors()
+
+        try:
+            self.run_command(*args, **options)
+        finally:
+            # Errors that were captured to let the update move forward are shown last, so that
+            # they don't get lost in the output of a long run.
+            report = format_captured_errors()
+            if report:
+                self.stderr.write(report)
+
+        if get_captured_error_count() > 0:
+            quit(1)
+
+    def run_command(self, *args, **options):
         try:
             processed_args = self.process_args(options["arguments"])
 
@@ -327,31 +346,47 @@ class Command(BaseCommand):
 
             if "all" in args:
                 has_run = True
-                update_parties(parliament_num)
-                update_constituencies(parliament_num)
-                update_categories()
-                update_committees(parliament_num)
-                update_persons(parliament_num)
-                update_ministers(parliament_num)
-                update_presidents(parliament_num)
 
-                update_issues(parliament_num)
-                update_sessions(parliament_num)
-                update_speeches(parliament_num)
-                update_committee_agendas(parliament_num)
-                update_vote_castings(parliament_num)
+                errors_before = get_captured_error_count()
 
-                # Happens here because it builds on prior data.
-                update_issue_statuses(parliament_num)
+                steps = [
+                    (update_parties, (parliament_num,)),
+                    (update_constituencies, (parliament_num,)),
+                    (update_categories, ()),
+                    (update_committees, (parliament_num,)),
+                    (update_persons, (parliament_num,)),
+                    (update_ministers, (parliament_num,)),
+                    (update_presidents, (parliament_num,)),
+                    (update_issues, (parliament_num,)),
+                    (update_sessions, (parliament_num,)),
+                    (update_speeches, (parliament_num,)),
+                    (update_committee_agendas, (parliament_num,)),
+                    (update_vote_castings, (parliament_num,)),
+                    # Happens here because it builds on prior data.
+                    (update_issue_statuses, (parliament_num,)),
+                    # Happens here because it builds on prior data.
+                    (update_gazette_infos, (parliament_num,)),
+                ]
 
-                # Happens here because it builds on prior data.
-                update_gazette_infos(parliament_num)
+                # A failing step doesn't stop the others. Its error is shown when everything is done.
+                for step, step_args in steps:
+                    with capture_errors(
+                        "%s for parliament %d" % (step.__name__, parliament_num)
+                    ):
+                        step(*step_args)
 
-                # Mark parliament as fully updated.
-                parliament = Parliament.objects.get(parliament_num=parliament_num)
-                parliament.last_full_update = timezone.now()
-                parliament.last_full_update_version = version("djalthingi")
-                parliament.save()
+                if get_captured_error_count() > errors_before:
+                    # An update with errors is not a full update.
+                    print(
+                        "Parliament %d not marked as fully updated because of errors."
+                        % parliament_num
+                    )
+                else:
+                    # Mark parliament as fully updated.
+                    parliament = Parliament.objects.get(parliament_num=parliament_num)
+                    parliament.last_full_update = timezone.now()
+                    parliament.last_full_update_version = version("djalthingi")
+                    parliament.save()
 
         except AlthingiException as e:
             self.error(e)

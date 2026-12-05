@@ -1,7 +1,6 @@
 import os
 from cloudscraper import create_scraper
 from datetime import datetime
-from sys import stderr
 
 from lxml import etree
 
@@ -231,6 +230,6 @@ def get_response(web_url):
 
     if success:
         return response
-    else:
-        print("Error: Failed retrieving URL: %s" % web_url, file=stderr)
-        quit(1)
+
+    # Raised rather than quitting, so that callers can decide whether to move on.
+    raise AlthingiException("Failed retrieving URL: %s" % web_url)

@@ -2,6 +2,8 @@ from collections import OrderedDict
 from datetime import datetime
 from datetime import timedelta
 from djalthingi.althingi_settings import FIRST_PARLIAMENT_NUM
+from djalthingi.captured_errors import capture_errors
+from djalthingi.captured_errors import get_captured_error_count
 from djalthingi.exceptions import AlthingiException
 from djalthingi.exceptions import DataIntegrityException
 from djalthingi.gazette import get_gazette_law_info
@@ -178,7 +180,10 @@ def update_persons(parliament_num=None):
     ]
 
     for person_xml_id in person_xml_ids:
-        update_person(person_xml_id, parliament.parliament_num)
+        with capture_errors(
+            "person %d in parliament %d" % (person_xml_id, parliament.parliament_num)
+        ):
+            update_person(person_xml_id, parliament.parliament_num)
 
 
 def update_person(person_xml_id, parliament_num=None):
@@ -431,291 +436,301 @@ def update_vote_castings(parliament_num=None, days=None):
     }
 
     vote_casting_ids = []
+    errors_before = get_captured_error_count()
     for xml in get_xml(
         "VOTE_CASTINGS_URL", parliament.parliament_num, days=days
     ).findall("atkvæðagreiðsla"):
+        with capture_errors(
+            "vote casting %s in parliament %d"
+            % (xml.attrib.get("atkvæðagreiðslunúmer"), parliament.parliament_num)
+        ):
+            vote_casting_xml_id = int(xml.attrib["atkvæðagreiðslunúmer"])
 
-        vote_casting_xml_id = int(xml.attrib["atkvæðagreiðslunúmer"])
+            issue_num = int(xml.attrib["málsnúmer"])
 
-        issue_num = int(xml.attrib["málsnúmer"])
+            issue_group = xml.attrib["málsflokkur"]
 
-        issue_group = xml.attrib["málsflokkur"]
+            timing = sensible_datetime(xml.find("tími").text)
 
-        timing = sensible_datetime(xml.find("tími").text)
+            if issue_group == "A":
+                try:
+                    issue = pref_issues[issue_num]
+                except KeyError:
+                    issue = update_issue(issue_num, parliament.parliament_num)
 
-        if issue_group == "A":
-            try:
-                issue = pref_issues[issue_num]
-            except KeyError:
-                issue = update_issue(issue_num, parliament.parliament_num)
+                doc_num = int(xml.find("þingskjal").attrib["skjalsnúmer"])
+                try:
+                    document = issue.documents.get(doc_num=doc_num)
+                except Document.DoesNotExist:
+                    # This is a very unusual state, but may occur when the
+                    # document that's being voted on hasn't been published on
+                    # Parliament's website when the vote takes place.
+                    document = None
 
-            doc_num = int(xml.find("þingskjal").attrib["skjalsnúmer"])
-            try:
-                document = issue.documents.get(doc_num=doc_num)
-            except Document.DoesNotExist:
-                # This is a very unusual state, but may occur when the
-                # document that's being voted on hasn't been published on
-                # Parliament's website when the vote takes place.
+            # NOTE / TODO: Waiting for B-issue types to appear in XML for vote castings.
+            # elif issue_group == 'B':
+            #    docless_issue_xml = vote_casting_xml.find('mál')
+            #    issue = _process_docless_issue(docless_issue_xml)
+            #    document = None
+            else:
+                issue = None
                 document = None
 
-        # NOTE / TODO: Waiting for B-issue types to appear in XML for vote castings.
-        # elif issue_group == 'B':
-        #    docless_issue_xml = vote_casting_xml.find('mál')
-        #    issue = _process_docless_issue(docless_issue_xml)
-        #    document = None
-        else:
-            issue = None
-            document = None
+            vote_casting_type = xml.find("tegund").attrib["tegund"]
 
-        vote_casting_type = xml.find("tegund").attrib["tegund"]
+            vote_casting_type_text = xml.find("tegund").text
 
-        vote_casting_type_text = xml.find("tegund").text
+            try:
+                specifics = xml.find("nánar").text.strip()
+            except AttributeError:
+                specifics = ""
 
-        try:
-            specifics = xml.find("nánar").text.strip()
-        except AttributeError:
-            specifics = ""
-
-        try:
-            session_num = int(xml.find("fundur").text)
-        except TypeError:
-            # FIXME: This happens when the session in question has mistakenly
-            # not been entered properly into the system on Parliament's side.
-            # Only known to happen in vote nr. 69007 in:
-            #
-            # https://www.althingi.is/altext/xml/atkvaedagreidslur/?lthing=157
-            #
-            # Parliament has been notified and will fix the XML at some point.
-            # We will ignore the problem for now, but once the XML is fixed,
-            # this should result in an error again.
-            print(
-                "WARNING: Found no session number for vote casting %d. Ignoring and moving on." % (
-                    vote_casting_xml_id
+            try:
+                session_num = int(xml.find("fundur").text)
+            except TypeError:
+                # FIXME: This happens when the session in question has mistakenly
+                # not been entered properly into the system on Parliament's side.
+                # Only known to happen in vote nr. 69007 in:
+                #
+                # https://www.althingi.is/altext/xml/atkvaedagreidslur/?lthing=157
+                #
+                # Parliament has been notified and will fix the XML at some point.
+                # We will ignore the problem for now, but once the XML is fixed,
+                # this should result in an error again.
+                print(
+                    "WARNING: Found no session number for vote casting %d. Ignoring and moving on." % (
+                        vote_casting_xml_id
+                    )
                 )
-            )
-            continue
+                continue
 
-        try:
-            session = pref_sessions[session_num]
-        except KeyError:
-            session = update_session(session_num, parliament.parliament_num)
+            try:
+                session = pref_sessions[session_num]
+            except KeyError:
+                session = update_session(session_num, parliament.parliament_num)
 
-        try:
-            # NOTE/TODO: The XML is a bit buggy at the moment (2018-04-11). If
-            # individual vote castings are looked up in the XML, then we see
-            # clearly whether the vote is sending something to a committee or
-            # a minister. We also receive the ID, like so:
-            #
-            #     <til id="[xml-id-of-committee]">
-            #         [name-of-committee]
-            #     </til>
-            #     <tilráðherra id="[xml-id-of-minister]">
-            #         [name-of-minister]
-            #     </tilráðherra>
-            #
-            # However, this distinction is not made in the total listing of
-            # vote castings. For performance reasons, we wish to process the
-            # total listing information instead of looking up every single
-            # vote casting, every single time. Since we only have the name to
-            # go by under the <til> tag, without an ID, we need to use the
-            # name of whatever we find in the tag, and check locally if it's a
-            # committee or a minister. We assume that they exist locally
-            # because we've updated both early in this function.
-            #
-            # One day this will presumably be fixed, in which case this code
-            # should be updated to something like:
-            #
-            #     try:
-            #         committee_xml_id = int(xml.find('til').attrib['id'])
-            #         to_committee = update_committee(committee_xml_id, parliament.parliament_num)
-            #     except AttributeError:
-            #         to_committee = None
-            #
-            #     try:
-            #         minister_xml_id = int(xml.find('tilráðherra').attrib['id'])
-            #         to_minister = Minister.objects.get(minister_xml_id=minister_xml_id)
-            #     except AttributeError:
-            #         to_minister = None
+            try:
+                # NOTE/TODO: The XML is a bit buggy at the moment (2018-04-11). If
+                # individual vote castings are looked up in the XML, then we see
+                # clearly whether the vote is sending something to a committee or
+                # a minister. We also receive the ID, like so:
+                #
+                #     <til id="[xml-id-of-committee]">
+                #         [name-of-committee]
+                #     </til>
+                #     <tilráðherra id="[xml-id-of-minister]">
+                #         [name-of-minister]
+                #     </tilráðherra>
+                #
+                # However, this distinction is not made in the total listing of
+                # vote castings. For performance reasons, we wish to process the
+                # total listing information instead of looking up every single
+                # vote casting, every single time. Since we only have the name to
+                # go by under the <til> tag, without an ID, we need to use the
+                # name of whatever we find in the tag, and check locally if it's a
+                # committee or a minister. We assume that they exist locally
+                # because we've updated both early in this function.
+                #
+                # One day this will presumably be fixed, in which case this code
+                # should be updated to something like:
+                #
+                #     try:
+                #         committee_xml_id = int(xml.find('til').attrib['id'])
+                #         to_committee = update_committee(committee_xml_id, parliament.parliament_num)
+                #     except AttributeError:
+                #         to_committee = None
+                #
+                #     try:
+                #         minister_xml_id = int(xml.find('tilráðherra').attrib['id'])
+                #         to_minister = Minister.objects.get(minister_xml_id=minister_xml_id)
+                #     except AttributeError:
+                #         to_minister = None
 
-            to_mystery = xml.find("til").text
+                to_mystery = xml.find("til").text
 
-            if to_mystery in pref_committees:
-                # It's a committee!
-                to_committee = pref_committees[to_mystery]
-                to_minister = None
+                if to_mystery in pref_committees:
+                    # It's a committee!
+                    to_committee = pref_committees[to_mystery]
+                    to_minister = None
 
-            elif to_mystery in pref_ministers:
-                # It's a minister!
-                to_committee = None
-                to_minister = pref_ministers[to_mystery]
+                elif to_mystery in pref_ministers:
+                    # It's a minister!
+                    to_committee = None
+                    to_minister = pref_ministers[to_mystery]
 
-            else:
-                # We have no clue of what this thing is. We'll forget about it
-                # and act as if nothing happened. It's probably some entity
-                # outside of Parliament and government.
-                to_committee = None
-                to_minister = None
-
-        except AttributeError:
-            to_committee = None
-            to_minister = None
-
-        try:
-            method = xml.find("samantekt/aðferð").text
-        except AttributeError:
-            method = None
-
-        try:
-            count_yes = int(xml.find("samantekt/já/fjöldi").text)
-        except (AttributeError, TypeError):
-            count_yes = None
-
-        try:
-            count_no = int(xml.find("samantekt/nei/fjöldi").text)
-        except (AttributeError, TypeError):
-            count_no = None
-
-        try:
-            count_abstain = int(xml.find("samantekt/greiðirekkiatkvæði/fjöldi").text)
-        except (AttributeError, TypeError):
-            count_abstain = None
-
-        try:
-            conclusion = xml.find("samantekt/afgreiðsla").text
-        except AttributeError:
-            conclusion = None
-
-        if vote_casting_xml_id in pref_vote_castings:
-            vote_casting = pref_vote_castings[vote_casting_xml_id]
-
-            changed = False
-            if sensible_datetime(vote_casting.timing) != sensible_datetime(timing):
-                vote_casting.timing = sensible_datetime(timing)
-                changed = True
-
-            if vote_casting.vote_casting_type != vote_casting_type:
-                vote_casting.vote_casting_type = vote_casting_type
-                changed = True
-
-            if vote_casting.vote_casting_type_text != vote_casting_type_text:
-                vote_casting.vote_casting_type_text = vote_casting_type_text
-                changed = True
-
-            if vote_casting.specifics != specifics:
-                vote_casting.specifics = specifics
-                changed = True
-
-            if vote_casting.method != method:
-                vote_casting.method = method
-                changed = True
-
-            if vote_casting.count_yes != count_yes:
-                vote_casting.count_yes = count_yes
-                changed = True
-
-            if vote_casting.count_no != count_no:
-                vote_casting.count_no = count_no
-                changed = True
-
-            if vote_casting.count_abstain != count_abstain:
-                vote_casting.count_abstain = count_abstain
-                changed = True
-
-            if vote_casting.conclusion != conclusion:
-                vote_casting.conclusion = conclusion
-                changed = True
-
-            if vote_casting.issue != issue:
-                vote_casting.issue = issue
-                changed = True
-
-            if vote_casting.document != document:
-                vote_casting.document = document
-                changed = True
-
-            if vote_casting.session != session:
-                vote_casting.session = session
-                changed = True
-
-            if vote_casting.to_committee != to_committee:
-                vote_casting.to_committee = to_committee
-                changed = True
-
-            if vote_casting.to_minister != to_minister:
-                vote_casting.to_minister = to_minister
-                changed = True
-
-            if changed:
-                vote_casting.save()
-                print("Updated vote casting: %s" % vote_casting)
-            else:
-                print("Already have vote casting: %s" % vote_casting)
-
-        else:
-            vote_casting = VoteCasting()
-
-            vote_casting.timing = timing
-            vote_casting.vote_casting_type = vote_casting_type
-            vote_casting.vote_casting_type_text = vote_casting_type_text
-            vote_casting.specifics = specifics
-            vote_casting.method = method
-            vote_casting.count_yes = count_yes
-            vote_casting.count_no = count_no
-            vote_casting.count_abstain = count_abstain
-            vote_casting.conclusion = conclusion
-            vote_casting.issue = issue
-            vote_casting.document = document
-            vote_casting.session = session
-            vote_casting.to_committee = to_committee
-            vote_casting.to_minister = to_minister
-            vote_casting.vote_casting_xml_id = vote_casting_xml_id
-
-            vote_casting.save()
-
-            print("Added vote casting: %s" % vote_casting)
-
-        if method != "yfirlýsing forseta/mál gengur":
-
-            xml = get_xml("VOTE_CASTING_URL", vote_casting_xml_id)
-
-            # Process actual votes, if they exist.
-            for vote_xml in xml.findall("atkvæðaskrá/þingmaður"):
-                person_xml_id = int(vote_xml.attrib["id"])
-                vote_response = vote_xml.find("atkvæði").text
-
-                # NOTE: To be removed when XML is fixed.
-                if vote_response == "f: óþekktur kóði":
-                    vote_response = "boðaði fjarvist"
-
-                try:
-                    person = pref_persons[person_xml_id]
-                except KeyError:
-                    person = update_person(person_xml_id, parliament.parliament_num)
-
-                if "%s-%s" % (vote_casting_xml_id, person_xml_id) in pref_votes:
-                    vote = pref_votes["%s-%s" % (vote_casting_xml_id, person_xml_id)]
-
-                    changed = False
-                    if vote.vote_response != vote_response:
-                        vote.vote_response = vote_response
-                        changed = True
-
-                    if changed:
-                        vote.save()
-                        print("Updated vote: %s" % vote)
-                    else:
-                        print("Already have vote: %s" % vote)
                 else:
-                    vote = Vote()
-                    vote.vote_casting_id = vote_casting.id
-                    vote.person_id = person.id
-                    vote.vote_response = vote_response
+                    # We have no clue of what this thing is. We'll forget about it
+                    # and act as if nothing happened. It's probably some entity
+                    # outside of Parliament and government.
+                    to_committee = None
+                    to_minister = None
 
-                    vote.save()
+            except AttributeError:
+                to_committee = None
+                to_minister = None
 
-                    print("Added vote: %s" % vote)
+            try:
+                method = xml.find("samantekt/aðferð").text
+            except AttributeError:
+                method = None
 
-        vote_casting_ids.append(vote_casting.id)
+            try:
+                count_yes = int(xml.find("samantekt/já/fjöldi").text)
+            except (AttributeError, TypeError):
+                count_yes = None
+
+            try:
+                count_no = int(xml.find("samantekt/nei/fjöldi").text)
+            except (AttributeError, TypeError):
+                count_no = None
+
+            try:
+                count_abstain = int(xml.find("samantekt/greiðirekkiatkvæði/fjöldi").text)
+            except (AttributeError, TypeError):
+                count_abstain = None
+
+            try:
+                conclusion = xml.find("samantekt/afgreiðsla").text
+            except AttributeError:
+                conclusion = None
+
+            if vote_casting_xml_id in pref_vote_castings:
+                vote_casting = pref_vote_castings[vote_casting_xml_id]
+
+                changed = False
+                if sensible_datetime(vote_casting.timing) != sensible_datetime(timing):
+                    vote_casting.timing = sensible_datetime(timing)
+                    changed = True
+
+                if vote_casting.vote_casting_type != vote_casting_type:
+                    vote_casting.vote_casting_type = vote_casting_type
+                    changed = True
+
+                if vote_casting.vote_casting_type_text != vote_casting_type_text:
+                    vote_casting.vote_casting_type_text = vote_casting_type_text
+                    changed = True
+
+                if vote_casting.specifics != specifics:
+                    vote_casting.specifics = specifics
+                    changed = True
+
+                if vote_casting.method != method:
+                    vote_casting.method = method
+                    changed = True
+
+                if vote_casting.count_yes != count_yes:
+                    vote_casting.count_yes = count_yes
+                    changed = True
+
+                if vote_casting.count_no != count_no:
+                    vote_casting.count_no = count_no
+                    changed = True
+
+                if vote_casting.count_abstain != count_abstain:
+                    vote_casting.count_abstain = count_abstain
+                    changed = True
+
+                if vote_casting.conclusion != conclusion:
+                    vote_casting.conclusion = conclusion
+                    changed = True
+
+                if vote_casting.issue != issue:
+                    vote_casting.issue = issue
+                    changed = True
+
+                if vote_casting.document != document:
+                    vote_casting.document = document
+                    changed = True
+
+                if vote_casting.session != session:
+                    vote_casting.session = session
+                    changed = True
+
+                if vote_casting.to_committee != to_committee:
+                    vote_casting.to_committee = to_committee
+                    changed = True
+
+                if vote_casting.to_minister != to_minister:
+                    vote_casting.to_minister = to_minister
+                    changed = True
+
+                if changed:
+                    vote_casting.save()
+                    print("Updated vote casting: %s" % vote_casting)
+                else:
+                    print("Already have vote casting: %s" % vote_casting)
+
+            else:
+                vote_casting = VoteCasting()
+
+                vote_casting.timing = timing
+                vote_casting.vote_casting_type = vote_casting_type
+                vote_casting.vote_casting_type_text = vote_casting_type_text
+                vote_casting.specifics = specifics
+                vote_casting.method = method
+                vote_casting.count_yes = count_yes
+                vote_casting.count_no = count_no
+                vote_casting.count_abstain = count_abstain
+                vote_casting.conclusion = conclusion
+                vote_casting.issue = issue
+                vote_casting.document = document
+                vote_casting.session = session
+                vote_casting.to_committee = to_committee
+                vote_casting.to_minister = to_minister
+                vote_casting.vote_casting_xml_id = vote_casting_xml_id
+
+                vote_casting.save()
+
+                print("Added vote casting: %s" % vote_casting)
+
+            if method != "yfirlýsing forseta/mál gengur":
+
+                xml = get_xml("VOTE_CASTING_URL", vote_casting_xml_id)
+
+                # Process actual votes, if they exist.
+                for vote_xml in xml.findall("atkvæðaskrá/þingmaður"):
+                    person_xml_id = int(vote_xml.attrib["id"])
+                    vote_response = vote_xml.find("atkvæði").text
+
+                    # NOTE: To be removed when XML is fixed.
+                    if vote_response == "f: óþekktur kóði":
+                        vote_response = "boðaði fjarvist"
+
+                    try:
+                        person = pref_persons[person_xml_id]
+                    except KeyError:
+                        person = update_person(person_xml_id, parliament.parliament_num)
+
+                    if "%s-%s" % (vote_casting_xml_id, person_xml_id) in pref_votes:
+                        vote = pref_votes["%s-%s" % (vote_casting_xml_id, person_xml_id)]
+
+                        changed = False
+                        if vote.vote_response != vote_response:
+                            vote.vote_response = vote_response
+                            changed = True
+
+                        if changed:
+                            vote.save()
+                            print("Updated vote: %s" % vote)
+                        else:
+                            print("Already have vote: %s" % vote)
+                    else:
+                        vote = Vote()
+                        vote.vote_casting_id = vote_casting.id
+                        vote.person_id = person.id
+                        vote.vote_response = vote_response
+
+                        vote.save()
+
+                        print("Added vote: %s" % vote)
+
+            vote_casting_ids.append(vote_casting.id)
+
+    if get_captured_error_count() > errors_before:
+        # Vote castings that failed above are missing from `vote_casting_ids`, so we can't tell
+        # whether they no longer exist or simply failed to update. Deleting them would lose data.
+        print("Not deleting non-existent vote castings because of errors above.")
+        return
 
     deletable_vote_castings = VoteCasting.objects.filter(
         session__parliament_id=parliament.id
@@ -828,8 +843,12 @@ def update_committees(parliament_num=None):
     xml = get_xml("COMMITTEE_LIST_URL", parliament.parliament_num).findall("nefnd")
 
     for committee_xml in xml:
-        committee_xml_id = int(committee_xml.attrib["id"])
-        update_committee(committee_xml_id, parliament.parliament_num)
+        with capture_errors(
+            "committee %s in parliament %d"
+            % (committee_xml.attrib.get("id"), parliament.parliament_num)
+        ):
+            committee_xml_id = int(committee_xml.attrib["id"])
+            update_committee(committee_xml_id, parliament.parliament_num)
 
 
 def update_committee(committee_xml_id, parliament_num=None):
@@ -964,13 +983,17 @@ def update_issues(parliament_num=None):
     xml = get_xml("ISSUE_LIST_URL", parliament.parliament_num).findall("mál")
 
     for issue_xml in xml:
-        # We are only interested in A-issues (with documents).
-        if issue_xml.attrib["málsflokkur"] != "A":
-            continue
+        with capture_errors(
+            "issue %s in parliament %d"
+            % (issue_xml.attrib.get("málsnúmer"), parliament.parliament_num)
+        ):
+            # We are only interested in A-issues (with documents).
+            if issue_xml.attrib["málsflokkur"] != "A":
+                continue
 
-        issue_num = int(issue_xml.attrib["málsnúmer"])
+            issue_num = int(issue_xml.attrib["málsnúmer"])
 
-        update_issue(issue_num, parliament_num=parliament.parliament_num)
+            update_issue(issue_num, parliament_num=parliament.parliament_num)
 
 
 # NOTE: Only updates "A" issues, those with documents, reviews etc.
@@ -1760,9 +1783,13 @@ def update_sessions(parliament_num=None):
 
     xml = get_xml("SESSION_LIST_URL", parliament.parliament_num).findall("þingfundur")
     for session_xml in reversed(xml):
-        session_num = int(session_xml.attrib["númer"])
+        with capture_errors(
+            "session %s in parliament %d"
+            % (session_xml.attrib.get("númer"), parliament.parliament_num)
+        ):
+            session_num = int(session_xml.attrib["númer"])
 
-        update_session(session_num, parliament.parliament_num)
+            update_session(session_num, parliament.parliament_num)
 
 
 def update_session(session_num, parliament_num=None):
@@ -2020,19 +2047,22 @@ def update_committee_agendas(parliament_num=None, date_limit=None):
 
     committee_agendas = []
     for committee_agenda_stub_xml in reversed(xml):
+        with capture_errors(
+            "committee agenda %s in parliament %d"
+            % (committee_agenda_stub_xml.attrib.get("númer"), parliament.parliament_num)
+        ):
+            meeting_date = sensible_datetime(
+                committee_agenda_stub_xml.find("hefst/dagur").text
+            )
+            if date_limit is not None and meeting_date < date_limit:
+                break
 
-        meeting_date = sensible_datetime(
-            committee_agenda_stub_xml.find("hefst/dagur").text
-        )
-        if date_limit is not None and meeting_date < date_limit:
-            break
+            committee_agenda_xml_id = int(committee_agenda_stub_xml.attrib["númer"])
+            committee_agenda = update_committee_agenda(
+                committee_agenda_xml_id, parliament.parliament_num
+            )
 
-        committee_agenda_xml_id = int(committee_agenda_stub_xml.attrib["númer"])
-        committee_agenda = update_committee_agenda(
-            committee_agenda_xml_id, parliament.parliament_num
-        )
-
-        committee_agendas.append(committee_agenda)
+            committee_agendas.append(committee_agenda)
 
     # Delete committee agendas that no longer exist in the requested
     # parliament. We'll skip this if we're searching by date_limit because
@@ -2042,9 +2072,13 @@ def update_committee_agendas(parliament_num=None, date_limit=None):
             parliament__parliament_num=parliament.parliament_num
         ).exclude(id__in=[a.id for a in committee_agendas]):
             # Safe delete. The function will delete the agenda if it truly no longer exists.
-            update_committee_agenda(
-                committee_agenda.committee_agenda_xml_id, parliament.parliament_num
-            )
+            with capture_errors(
+                "committee agenda %d in parliament %d"
+                % (committee_agenda.committee_agenda_xml_id, parliament.parliament_num)
+            ):
+                update_committee_agenda(
+                    committee_agenda.committee_agenda_xml_id, parliament.parliament_num
+                )
 
     return committee_agendas
 
@@ -2459,191 +2493,201 @@ def update_speeches(parliament_num=None, days=None):
 
     speeches = []
     speech_orders = {}
+    errors_before = get_captured_error_count()
     for speech_xml in xml.findall("ræða"):
+        with capture_errors(
+            "speech starting %s in parliament %d"
+            % (speech_xml.findtext("ræðahófst"), parliament.parliament_num)
+        ):
+            timing_start = sensible_datetime(speech_xml.find("ræðahófst").text)
 
-        timing_start = sensible_datetime(speech_xml.find("ræðahófst").text)
+            timing_end = sensible_datetime(speech_xml.find("ræðulauk").text)
 
-        timing_end = sensible_datetime(speech_xml.find("ræðulauk").text)
+            seconds = (timing_end - timing_start).seconds
 
-        seconds = (timing_end - timing_start).seconds
-
-        person_xml_id = int(speech_xml.find("ræðumaður").attrib["id"])
-        try:
-            person = pref_persons[person_xml_id]
-        except KeyError:
-            person = update_person(person_xml_id)
-
-        president = speech_xml.find("ræðumaður/forsetiAlþingis") is not None
-
-        session_num = int(speech_xml.find("fundur").text)
-        try:
-            session = pref_sessions[session_num]
-        except KeyError:
-            session = update_session(session_num, parliament.parliament_num)
-
-        issue_group = issue_group = speech_xml.find("mál/málsflokkur").text
-        if issue_group == "A":
-            issue_num = int(speech_xml.find("mál/málsnúmer").text)
+            person_xml_id = int(speech_xml.find("ræðumaður").attrib["id"])
             try:
-                issue = pref_issues[issue_num]
+                person = pref_persons[person_xml_id]
             except KeyError:
-                issue = update_issue(issue_num, parliament.parliament_num)
-        elif issue_group == "B":
-            # NOTE/TODO: We're skipping this for now, until the
-            # independent B-issue XML file is complete, which should be
-            # very soon since it's already almost complete. (2018-02-12)
-            issue = None
-        else:
-            issue = None
+                person = update_person(person_xml_id)
 
-        date = sensible_datetime(speech_xml.find("dagur").text)
+            president = speech_xml.find("ræðumaður/forsetiAlþingis") is not None
 
-        speech_type = speech_xml.find("tegundræðu").text
+            session_num = int(speech_xml.find("fundur").text)
+            try:
+                session = pref_sessions[session_num]
+            except KeyError:
+                session = update_session(session_num, parliament.parliament_num)
 
-        iteration = speech_xml.find("umræða").text
-
-        # In speeches in the 115th Parliament and older, the time of day is
-        # unknown. Since speeches don't have unique IDs either, it is
-        # effectively impossible to precisely identify speeches in those older
-        # Parliaments except according to their order in whatever issue is
-        # being discussed. That order is not provided either, however, so it
-        # must be figured out on the client side. This gives us a unique
-        # identifier from two variables, the issue's ID and the speech's order
-        # within it. If no issue is specified, we leave this field as null.
-        if issue is not None and parliament_num <= 115:
-            if not issue.id in speech_orders:
-                speech_orders[issue.id] = 0
-            speech_orders[issue.id] += 1
-            order_in_issue = speech_orders[issue.id]
-        else:
-            order_in_issue = None
-
-        try:
-            html_remote_path = speech_xml.find("slóðir/html").text
-        except AttributeError:
-            html_remote_path = None
-
-        try:
-            sgml_remote_path = speech_xml.find("slóðir/sgml").text
-        except AttributeError:
-            sgml_remote_path = None
-
-        try:
-            xml_remote_path = speech_xml.find("slóðir/xml").text
-        except AttributeError:
-            xml_remote_path = None
-
-        try:
-            text_remote_path = speech_xml.find("slóðir/text").text
-        except AttributeError:
-            text_remote_path = None
-
-        try:
-            sound_remote_path = speech_xml.find("slóðir/hljóð").text
-        except AttributeError:
-            sound_remote_path = None
-
-        if timing_start in pref_speeches:
-            # Speeches don't have IDs, so we have to go by the only unique
-            # identifier, which is the moment they began. Note that this makes
-            # speeches from the 115th Parliament and older incompatible. There
-            # is no known solution until speeches get unique IDs in the XML.
-            speech = pref_speeches[timing_start]
-
-            changed = False
-            if speech.person != person:
-                speech.person = person
-                changed = True
-
-            if speech.president != president:
-                speech.president = president
-                changed = True
-
-            if speech.session != session:
-                speech.session = session
-                changed = True
-
-            if speech.issue != issue:
-                speech.issue = issue
-                changed = True
-
-            if speech.date != date:
-                speech.date = date
-                changed = True
-
-            if speech.timing_start != timing_start:
-                speech.timing_start = timing_start
-                changed = True
-
-            if speech.timing_end != timing_end:
-                speech.timing_end = timing_end
-                changed = True
-
-            if speech.seconds != seconds:
-                speech.seconds = seconds
-                changed = True
-
-            if speech.speech_type != speech_type:
-                speech.speech_type = speech_type
-                changed = True
-
-            if speech.iteration != iteration:
-                speech.iteration = iteration
-                changed = True
-
-            if speech.order_in_issue != order_in_issue:
-                speech.order_in_issue = order_in_issue
-                changed = True
-
-            if speech.html_remote_path != html_remote_path:
-                speech.html_remote_path = html_remote_path
-                changed = True
-
-            if speech.sgml_remote_path != sgml_remote_path:
-                speech.sgml_remote_path = sgml_remote_path
-                changed = True
-
-            if speech.xml_remote_path != xml_remote_path:
-                speech.xml_remote_path = xml_remote_path
-                changed = True
-
-            if speech.text_remote_path != text_remote_path:
-                speech.text_remote_path = text_remote_path
-                changed = True
-
-            if speech.sound_remote_path != sound_remote_path:
-                speech.sound_remote_path = sound_remote_path
-                changed = True
-
-            if changed:
-                speech.save()
-                print("Updated speech: %s" % speech)
+            issue_group = issue_group = speech_xml.find("mál/málsflokkur").text
+            if issue_group == "A":
+                issue_num = int(speech_xml.find("mál/málsnúmer").text)
+                try:
+                    issue = pref_issues[issue_num]
+                except KeyError:
+                    issue = update_issue(issue_num, parliament.parliament_num)
+            elif issue_group == "B":
+                # NOTE/TODO: We're skipping this for now, until the
+                # independent B-issue XML file is complete, which should be
+                # very soon since it's already almost complete. (2018-02-12)
+                issue = None
             else:
-                print("Already have speech: %s" % speech)
+                issue = None
 
-        else:
-            speech = Speech(timing_start=timing_start)
-            speech.person = person
-            speech.president = president
-            speech.session = session
-            speech.issue = issue
-            speech.date = date
-            speech.timing_start = timing_start
-            speech.timing_end = timing_end
-            speech.seconds = seconds
-            speech.speech_type = speech_type
-            speech.iteration = iteration
-            speech.order_in_issue = order_in_issue
-            speech.html_remote_path = html_remote_path
-            speech.sgml_remote_path = sgml_remote_path
-            speech.xml_remote_path = xml_remote_path
-            speech.text_remote_path = text_remote_path
-            speech.sound_remote_path = sound_remote_path
-            speech.save()
+            date = sensible_datetime(speech_xml.find("dagur").text)
 
-            print("Added speech: %s" % speech)
+            speech_type = speech_xml.find("tegundræðu").text
 
-        speeches.append(speech)
+            iteration = speech_xml.find("umræða").text
+
+            # In speeches in the 115th Parliament and older, the time of day is
+            # unknown. Since speeches don't have unique IDs either, it is
+            # effectively impossible to precisely identify speeches in those older
+            # Parliaments except according to their order in whatever issue is
+            # being discussed. That order is not provided either, however, so it
+            # must be figured out on the client side. This gives us a unique
+            # identifier from two variables, the issue's ID and the speech's order
+            # within it. If no issue is specified, we leave this field as null.
+            if issue is not None and parliament_num <= 115:
+                if not issue.id in speech_orders:
+                    speech_orders[issue.id] = 0
+                speech_orders[issue.id] += 1
+                order_in_issue = speech_orders[issue.id]
+            else:
+                order_in_issue = None
+
+            try:
+                html_remote_path = speech_xml.find("slóðir/html").text
+            except AttributeError:
+                html_remote_path = None
+
+            try:
+                sgml_remote_path = speech_xml.find("slóðir/sgml").text
+            except AttributeError:
+                sgml_remote_path = None
+
+            try:
+                xml_remote_path = speech_xml.find("slóðir/xml").text
+            except AttributeError:
+                xml_remote_path = None
+
+            try:
+                text_remote_path = speech_xml.find("slóðir/text").text
+            except AttributeError:
+                text_remote_path = None
+
+            try:
+                sound_remote_path = speech_xml.find("slóðir/hljóð").text
+            except AttributeError:
+                sound_remote_path = None
+
+            if timing_start in pref_speeches:
+                # Speeches don't have IDs, so we have to go by the only unique
+                # identifier, which is the moment they began. Note that this makes
+                # speeches from the 115th Parliament and older incompatible. There
+                # is no known solution until speeches get unique IDs in the XML.
+                speech = pref_speeches[timing_start]
+
+                changed = False
+                if speech.person != person:
+                    speech.person = person
+                    changed = True
+
+                if speech.president != president:
+                    speech.president = president
+                    changed = True
+
+                if speech.session != session:
+                    speech.session = session
+                    changed = True
+
+                if speech.issue != issue:
+                    speech.issue = issue
+                    changed = True
+
+                if speech.date != date:
+                    speech.date = date
+                    changed = True
+
+                if speech.timing_start != timing_start:
+                    speech.timing_start = timing_start
+                    changed = True
+
+                if speech.timing_end != timing_end:
+                    speech.timing_end = timing_end
+                    changed = True
+
+                if speech.seconds != seconds:
+                    speech.seconds = seconds
+                    changed = True
+
+                if speech.speech_type != speech_type:
+                    speech.speech_type = speech_type
+                    changed = True
+
+                if speech.iteration != iteration:
+                    speech.iteration = iteration
+                    changed = True
+
+                if speech.order_in_issue != order_in_issue:
+                    speech.order_in_issue = order_in_issue
+                    changed = True
+
+                if speech.html_remote_path != html_remote_path:
+                    speech.html_remote_path = html_remote_path
+                    changed = True
+
+                if speech.sgml_remote_path != sgml_remote_path:
+                    speech.sgml_remote_path = sgml_remote_path
+                    changed = True
+
+                if speech.xml_remote_path != xml_remote_path:
+                    speech.xml_remote_path = xml_remote_path
+                    changed = True
+
+                if speech.text_remote_path != text_remote_path:
+                    speech.text_remote_path = text_remote_path
+                    changed = True
+
+                if speech.sound_remote_path != sound_remote_path:
+                    speech.sound_remote_path = sound_remote_path
+                    changed = True
+
+                if changed:
+                    speech.save()
+                    print("Updated speech: %s" % speech)
+                else:
+                    print("Already have speech: %s" % speech)
+
+            else:
+                speech = Speech(timing_start=timing_start)
+                speech.person = person
+                speech.president = president
+                speech.session = session
+                speech.issue = issue
+                speech.date = date
+                speech.timing_start = timing_start
+                speech.timing_end = timing_end
+                speech.seconds = seconds
+                speech.speech_type = speech_type
+                speech.iteration = iteration
+                speech.order_in_issue = order_in_issue
+                speech.html_remote_path = html_remote_path
+                speech.sgml_remote_path = sgml_remote_path
+                speech.xml_remote_path = xml_remote_path
+                speech.text_remote_path = text_remote_path
+                speech.sound_remote_path = sound_remote_path
+                speech.save()
+
+                print("Added speech: %s" % speech)
+
+            speeches.append(speech)
+
+    if get_captured_error_count() > errors_before:
+        # Speeches that failed above are missing from `speeches`, so we can't tell whether they
+        # no longer exist or simply failed to update. Deleting them would lose data.
+        print("Not deleting non-existent speeches because of errors above.")
+        return speeches
 
     deletable_speeches = Speech.objects.filter(session__parliament=parliament).exclude(
         timing_start__in=[s.timing_start for s in speeches],
@@ -2684,7 +2728,8 @@ def update_gazette_infos(parliament_num=None):
     #import ipdb; ipdb.set_trace()
 
     for doc in docs:
-        update_gazette_info(doc.law_identifier, parliament_num=None)
+        with capture_errors("gazette info of law %s" % doc.law_identifier):
+            update_gazette_info(doc.law_identifier, parliament_num=None)
 
 
 def update_gazette_info(law_identifier: str):
@@ -2708,7 +2753,11 @@ def update_issue_statuses(parliament_num=None):
     parliament = update_parliament(parliament_num)
 
     for issue_num in [i.issue_num for i in parliament.issues.filter(issue_group="A")]:
-        update_issue_status(issue_num, parliament.parliament_num)
+        with capture_errors(
+            "status of issue %d in parliament %d"
+            % (issue_num, parliament.parliament_num)
+        ):
+            update_issue_status(issue_num, parliament.parliament_num)
 
 
 def update_issue_status(issue_num, parliament_num=None):
